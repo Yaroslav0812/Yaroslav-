@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Радар X</title>
+<meta name="theme-color" content="#0f1115">
+<link rel="icon" href="../icons/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../tools.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="./">📡 AI-радар X</a>
+  <button class="btn small primary" id="for-claude">🤖 Для Claude</button>
+</header>
+<main>
+
+  <!-- 1. Пошук вірусних постів -->
+  <details class="card" open>
+    <summary>🔥 Знайти пости, що залетіли</summary>
+    <p class="label">Швидкі пошуки</p>
+    <div class="chips" id="presets"></div>
+
+    <p class="label" style="margin-top:16px">Свій пошук</p>
+    <div class="chips" id="kw"></div>
+    <input id="kw-extra" placeholder="Свої слова через кому (напр. vibe coding, n8n)" style="margin-top:8px">
+    <div class="row" style="margin-top:8px">
+      <label class="field">Мін. лайків
+        <select id="likes"><option>200</option><option>500</option><option selected>1000</option><option>5000</option><option>20000</option></select></label>
+      <label class="field">Період
+        <select id="days"><option value="1">1 день</option><option value="3">3 дні</option><option value="7" selected>7 днів</option><option value="30">30 днів</option></select></label>
+    </div>
+    <div class="row">
+      <label class="field">Формат
+        <select id="fmt"><option value="">будь-який</option><option value="filter:videos">відео</option><option value="filter:images">фото</option><option value="filter:links">з посиланням</option><option value="-filter:media -filter:links">лише текст</option></select></label>
+      <label class="field">Мова
+        <select id="lang"><option value="">будь-яка</option><option value="en">англійська</option><option value="uk">українська</option></select></label>
+    </div>
+    <input id="query" readonly>
+    <a class="btn primary" id="go" target="_blank" rel="noopener">Відкрити в X ↗</a>
+  </details>
+
+  <!-- 2. Трекер акаунтів -->
+  <details class="card" open>
+    <summary>📈 Хто росте найшвидше</summary>
+    <p class="hint">Додай AI-акаунти і раз на кілька днів онови кількість підписників — додаток порахує ріст і складе рейтинг.</p>
+    <form id="add-acc" class="row">
+      <input name="handle" placeholder="@нік" required>
+      <input name="followers" placeholder="Підписники (12.5K)" required>
+      <button class="btn small primary" type="submit">+</button>
+    </form>
+    <div class="chips" style="margin:12px 0" id="window"></div>
+    <div class="scroll"><table>
+      <thead><tr><th>#</th><th>Акаунт</th><th class="num">Підписники</th><th class="num">Ріст</th><th></th></tr></thead>
+      <tbody id="acc-body"></tbody>
+    </table></div>
+    <p class="hint center" id="acc-empty">Додай перший акаунт 👆</p>
+  </details>
+
+  <!-- 3. Журнал постів -->
+  <details class="card">
+    <summary>📝 Пости, що залетіли — розбір</summary>
+    <form id="add-post" class="form">
+      <input name="url" placeholder="Посилання на пост *" required>
+      <div class="row">
+        <input name="likes" placeholder="Лайки (5.2K)">
+        <input name="views" placeholder="Перегляди (1.1M)">
+      </div>
+      <select name="format">
+        <option>текст</option><option>тред</option><option>відео</option><option>фото/скрін</option><option>мем</option><option>демо продукту</option>
+      </select>
+      <input name="hook" placeholder="Перший рядок (хук)">
+      <textarea name="why" rows="2" placeholder="Чому, на твою думку, залетів?"></textarea>
+      <button class="btn primary" type="submit">Зберегти</button>
+    </form>
+    <div id="posts"></div>
+  </details>
+
+  <details class="card">
+    <summary>💾 Резервна копія</summary>
+    <button class="btn" id="export">Завантажити файл з даними</button>
+    <label class="btn">Відновити з файлу <input type="file" id="import" accept=".json,application/json" hidden></label>
+  </details>
+</main>
+<div id="toast" class="toast"></div>
+
+<script>
+'use strict';
+const KEY = 'x-radar-v1';
+const KEYWORDS = ['AI', 'ChatGPT', 'OpenAI', 'Claude', 'Anthropic', 'Gemini', 'LLM', '"AI agent"', 'Cursor', 'Grok'];
+const $ = (id) => document.getElementById(id);
+let data = { accounts: [], posts: [], kw: ['AI', 'ChatGPT', 'Claude', 'LLM'], window: 7 };
+try { const s = JSON.parse(localStorage.getItem(KEY)); if (s) data = Object.assign(data, s); } catch (e) {}
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) {} };
+
+function toast(m) { const t = $('toast'); t.textContent = m; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 2200); }
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) { if (k === 'class') e.className = v; else if (k.startsWith('on')) e[k] = v; else e.setAttribute(k, v); }
+  kids.flat().forEach((k) => k != null && e.append(k));
+  return e;
+}
+// "12.5K" / "1,2 млн" / "12 345" -> число
+function parseNum(s) {
+  if (!s) return 0;
+  const t = String(s).trim().toLowerCase().replace(/\s/g, '').replace(',', '.');
+  const m = t.match(/^([\d.]+)(k|к|тис\.?|m|м|млн)?/);
+  if (!m) return 0;
+  let n = parseFloat(m[1]);
+  if (m[2] && /^(k|к|тис)/.test(m[2])) n *= 1e3;
+  if (m[2] && /^(m|м|млн)/.test(m[2])) n *= 1e6;
+  return Math.round(n);
+}
+const fmt = (n) => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + 'M' : n >= 1e4 ? Math.round(n / 1e3) + 'K' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'K' : String(n);
+const isoDay = (d) => d.toISOString().slice(0, 10);
+const cleanHandle = (h) => h.trim().replace(/^https?:\/\/(www\.)?(x|twitter)\.com\//, '').replace(/^@/, '').split(/[/?]/)[0];
+
+/* ===== 1. Пошук ===== */
+function buildQuery({ kw, likes, days, fmt: f, lang }) {
+  const since = new Date(Date.now() - days * 86400000);
+  const words = kw.length > 1 ? '(' + kw.join(' OR ') + ')' : (kw[0] || 'AI');
+  return [words, 'min_faves:' + likes, 'since:' + isoDay(since), '-filter:replies', f, lang ? 'lang:' + lang : ''].filter(Boolean).join(' ');
+}
+const searchUrl = (q) => 'https://x.com/search?q=' + encodeURIComponent(q) + '&f=top&src=typed_query';
+
+const PRESETS = [
+  { t: '🔥 Топ AI за добу', q: { kw: ['AI', 'ChatGPT', 'Claude', 'LLM', 'OpenAI'], likes: 2000, days: 1 } },
+  { t: '🚀 Топ AI за тиждень', q: { kw: ['AI', 'ChatGPT', 'Claude', 'LLM', 'OpenAI'], likes: 10000, days: 7 } },
+  { t: '🎬 Відео про AI', q: { kw: ['AI', 'ChatGPT', 'Claude'], likes: 2000, days: 7, fmt: 'filter:videos' } },
+  { t: '🤖 AI-агенти', q: { kw: ['"AI agent"', '"AI agents"', 'agentic'], likes: 500, days: 7 } },
+  { t: '🛠 AI-інструменти', q: { kw: ['"AI tool"', '"AI tools"', 'Cursor', '"vibe coding"'], likes: 1000, days: 7 } },
+  { t: '💰 Заробіток на AI', q: { kw: ['"make money" AI', '"AI side hustle"', '"AI agency"'], likes: 500, days: 30 } },
+  { t: '🇺🇦 AI українською', q: { kw: ['ШІ', 'нейромережа', 'ChatGPT', 'AI'], likes: 100, days: 30, lang: 'uk' } },
+];
+
+function renderSearch() {
+  const p = $('presets'); p.innerHTML = '';
+  PRESETS.forEach((x) => p.append(el('a', { class: 'chip', target: '_blank', rel: 'noopener', href: searchUrl(buildQuery(x.q)) }, x.t)));
+  const box = $('kw'); box.innerHTML = '';
+  KEYWORDS.forEach((k) => box.append(el('button', { class: 'chip' + (data.kw.includes(k) ? ' on' : ''),
+    onclick: () => { data.kw = data.kw.includes(k) ? data.kw.filter((x) => x !== k) : data.kw.concat(k); save(); renderSearch(); } }, k.replace(/"/g, ''))));
+  updateQuery();
+}
+function updateQuery() {
+  const extra = $('kw-extra').value.split(',').map((s) => s.trim()).filter(Boolean).map((s) => s.includes(' ') ? '"' + s + '"' : s);
+  const q = buildQuery({ kw: data.kw.concat(extra), likes: $('likes').value, days: +$('days').value, fmt: $('fmt').value, lang: $('lang').value });
+  $('query').value = q;
+  $('go').href = searchUrl(q);
+}
+['kw-extra', 'likes', 'days', 'fmt', 'lang'].forEach((id) => { $(id).oninput = updateQuery; $(id).onchange = updateQuery; });
+
+/* ===== 2. Акаунти ===== */
+function growth(acc, win) {
+  const snaps = acc.snaps.slice().sort((a, b) => a.t - b.t);
+  const last = snaps[snaps.length - 1];
+  const cutoff = last.t - win * 86400000;
+  let base = null;
+  for (const s of snaps) if (s.t <= cutoff) base = s;
+  if (!base) base = snaps[0];
+  const diff = last.n - base.n;
+  const days = Math.max(0, Math.round((last.t - base.t) / 86400000));
+  const pct = base.n ? diff / base.n * 100 : 0;
+  return { last, diff, pct, days, has: base !== last };
+}
+
+$('add-acc').onsubmit = (e) => {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const handle = cleanHandle(f.get('handle'));
+  const n = parseNum(f.get('followers'));
+  if (!handle || !n) { toast('Перевір нік і кількість підписників'); return; }
+  let acc = data.accounts.find((a) => a.handle.toLowerCase() === handle.toLowerCase());
+  if (acc) { acc.snaps.push({ t: Date.now(), n }); toast('Оновлено @' + handle); }
+  else { data.accounts.push({ handle, snaps: [{ t: Date.now(), n }] }); toast('Додано @' + handle); }
+  save(); e.target.reset(); renderAccounts();
+};
+
+function renderAccounts() {
+  const w = $('window'); w.innerHTML = '';
+  [7, 30].forEach((d) => w.append(el('button', { class: 'chip' + (data.window === d ? ' on' : ''), onclick: () => { data.window = d; save(); renderAccounts(); } }, 'Ріст за ' + d + ' днів')));
+  const rows = data.accounts.map((a) => ({ a, g: growth(a, data.window) }))
+    .sort((x, y) => (y.g.has - x.g.has) || (y.g.pct - x.g.pct) || (y.g.last.n - x.g.last.n));
+  const body = $('acc-body'); body.innerHTML = '';
+  rows.forEach(({ a, g }, i) => {
+    const gr = g.has
+      ? el('span', { class: g.diff >= 0 ? 'up' : 'down' }, (g.diff >= 0 ? '+' : '−') + fmt(Math.abs(g.diff)) + ' (' + g.pct.toFixed(1) + '%)', el('div', { class: 'hint' }, 'за ' + g.days + ' дн.'))
+      : el('span', { class: 'hint' }, 'онови пізніше');
+    body.append(el('tr', {},
+      el('td', {}, String(i + 1)),
+      el('td', {}, el('a', { href: 'https://x.com/' + a.handle, target: '_blank', rel: 'noopener' }, '@' + a.handle)),
+      el('td', { class: 'num' }, fmt(g.last.n)),
+      el('td', { class: 'num' }, gr),
+      el('td', { class: 'num' },
+        el('button', { class: 'btn small', title: 'Оновити', onclick: () => {
+          const v = prompt('Скільки зараз підписників у @' + a.handle + '?'); const n = parseNum(v);
+          if (n) { a.snaps.push({ t: Date.now(), n }); save(); renderAccounts(); }
+        } }, '↻'),
+        el('button', { class: 'btn small ghost danger', onclick: () => { if (confirm('Видалити @' + a.handle + '?')) { data.accounts = data.accounts.filter((x) => x !== a); save(); renderAccounts(); } } }, '✕'))));
+  });
+  $('acc-empty').classList.toggle('hidden', data.accounts.length > 0);
+}
+
+/* ===== 3. Пости ===== */
+$('add-post').onsubmit = (e) => {
+  e.preventDefault();
+  const f = Object.fromEntries(new FormData(e.target));
+  const m = f.url.match(/(?:x|twitter)\.com\/([^/]+)\/status/);
+  data.posts.unshift({ url: f.url.trim(), handle: m ? m[1] : '', likes: parseNum(f.likes), views: parseNum(f.views), format: f.format, hook: f.hook.trim(), why: f.why.trim(), t: Date.now() });
+  save(); e.target.reset(); renderPosts(); toast('Збережено');
+};
+function renderPosts() {
+  const box = $('posts'); box.innerHTML = '';
+  data.posts.forEach((p) => box.append(el('div', { class: 'card', style: 'background:var(--card2)' },
+    el('div', { class: 'lead-head' },
+      el('a', { href: p.url, target: '_blank', rel: 'noopener' }, p.handle ? '@' + p.handle : 'пост ↗'),
+      el('span', { class: 'hint' }, [p.format, p.likes ? '❤ ' + fmt(p.likes) : '', p.views ? '👁 ' + fmt(p.views) : ''].filter(Boolean).join(' · '))),
+    p.hook ? el('div', {}, '«' + p.hook + '»') : null,
+    p.why ? el('div', { class: 'hint' }, '💡 ' + p.why) : null,
+    el('button', { class: 'btn small ghost danger', onclick: () => { data.posts = data.posts.filter((x) => x !== p); save(); renderPosts(); } }, 'Видалити'))));
+}
+
+/* ===== Для Claude ===== */
+$('for-claude').onclick = () => {
+  const accs = data.accounts.map((a) => ({ a, g: growth(a, data.window) })).sort((x, y) => y.g.pct - x.g.pct)
+    .map(({ a, g }) => '- @' + a.handle + ': ' + g.last.n + ' підписників' + (g.has ? ', ріст ' + (g.diff >= 0 ? '+' : '') + g.diff + ' (' + g.pct.toFixed(1) + '%) за ' + g.days + ' дн.' : ''));
+  const posts = data.posts.map((p) => '- ' + p.url + ' | ' + p.format + (p.likes ? ' | лайки ' + p.likes : '') + (p.views ? ' | перегляди ' + p.views : '') +
+    (p.hook ? '\n  Хук: ' + p.hook : '') + (p.why ? '\n  Моя думка: ' + p.why : ''));
+  const text = 'Проаналізуй мої дані з AI-ніші в X (Twitter).\n' +
+    '1) Які акаунти ростуть найшвидше і що в них спільного?\n2) Чому ці пости залетіли: теми, формати, хуки, подача?\n' +
+    '3) Дай 10 конкретних ідей постів, які я можу зробити, щоб рости так само.\n\n' +
+    'АКАУНТИ:\n' + (accs.join('\n') || '(немає)') + '\n\nПОСТИ, ЩО ЗАЛЕТІЛИ:\n' + (posts.join('\n') || '(немає)');
+  (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject()).then(
+    () => toast('Скопійовано — встав у чат з Claude'), () => prompt('Скопіюй текст:', text));
+};
+
+/* ===== Резервна копія ===== */
+$('export').onclick = () => {
+  const a = el('a', { href: URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' })), download: 'x-radar.json' });
+  document.body.append(a); a.click(); a.remove();
+};
+$('import').onchange = async (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  try { const d = JSON.parse(await f.text()); if (!Array.isArray(d.accounts)) throw 0; data = Object.assign(data, d); save(); renderAll(); toast('Відновлено'); }
+  catch (err) { toast('Це не той файл'); }
+  e.target.value = '';
+};
+
+function renderAll() { renderSearch(); renderAccounts(); renderPosts(); }
+renderAll();
+</script>
+</body>
+</html>

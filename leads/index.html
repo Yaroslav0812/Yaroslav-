@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Клієнти на сайти</title>
+<meta name="theme-color" content="#0f1115">
+<link rel="icon" href="../icons/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../tools.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="./">💼 Клієнти</a>
+  <span class="pill" id="count">0</span>
+</header>
+<main>
+
+  <details class="card" id="find" open>
+    <summary>🔎 Знайти бізнеси без сайту</summary>
+    <p class="hint">Відкрий пошук у Google Maps і дивись картки: у кого <b>немає кнопки «Вебсайт»</b> — твій потенційний клієнт. Додавай його нижче.</p>
+    <label class="field">Місто <input id="city" value="Київ"></label>
+    <div class="chips" id="niche-links"></div>
+  </details>
+
+  <details class="card" id="add-box">
+    <summary>➕ Додати клієнта</summary>
+    <form id="add" class="form">
+      <input name="name" placeholder="Назва бізнесу *" required>
+      <input name="niche" placeholder="Ніша (барбершоп, СТО…)" list="niches">
+      <datalist id="niches"></datalist>
+      <input name="phone" placeholder="Телефон" inputmode="tel">
+      <input name="instagram" placeholder="Instagram (@нік або посилання)">
+      <input name="address" placeholder="Адреса / район">
+      <textarea name="note" placeholder="Нотатка" rows="2"></textarea>
+      <button class="btn primary" type="submit">Додати</button>
+    </form>
+  </details>
+
+  <div class="card">
+    <div class="statuses" id="status-filter"></div>
+    <input id="q" class="search" placeholder="Пошук за назвою, нішею, адресою…">
+  </div>
+
+  <div id="list"></div>
+  <p class="hint center" id="empty">Поки порожньо. Знайди перших клієнтів у Google Maps і додай їх 👆</p>
+
+  <details class="card">
+    <summary>✉️ Шаблон повідомлення</summary>
+    <p class="hint">{name} — назва бізнесу, {niche} — ніша. Кнопка «Скопіювати повідомлення» біля клієнта підставить їх автоматично.</p>
+    <textarea id="tpl" rows="7"></textarea>
+  </details>
+
+  <details class="card">
+    <summary>💾 Резервна копія</summary>
+    <p class="hint">Дані зберігаються лише в цьому браузері. Час від часу вивантажуй копію.</p>
+    <button class="btn" id="export">Завантажити CSV (Excel)</button>
+    <label class="btn">Завантажити з CSV <input type="file" id="import" accept=".csv,text/csv" hidden></label>
+  </details>
+</main>
+<div id="toast" class="toast"></div>
+
+<script>
+'use strict';
+const KEY = 'leads-crm-v1';
+const STATUSES = [
+  { id: 'new', label: 'Новий', emoji: '🆕' },
+  { id: 'sent', label: 'Написав', emoji: '📨' },
+  { id: 'warm', label: 'Цікаво', emoji: '🔥' },
+  { id: 'deal', label: 'Домовились', emoji: '🤝' },
+  { id: 'no', label: 'Відмова', emoji: '❌' },
+];
+const NICHES = ['барбершоп', 'салон краси', 'манікюр', 'стоматологія', 'СТО', 'автомийка', 'кав\'ярня', 'пекарня',
+  'квіти', 'ремонт телефонів', 'фітнес зал', 'масаж', 'ветклініка', 'грумінг', 'репетитор', 'фотограф', 'тату салон', 'шиномонтаж'];
+const DEFAULT_TPL = 'Вітаю! Знайшов {name} на картах — у вас гарні відгуки, але немає сайту.\n' +
+  'Я роблю сучасні сайти для бізнесу ({niche}): з цінами, фото робіт і онлайн-записом, щоб клієнти з Google знаходили саме вас.\n' +
+  'Можу безкоштовно зробити демо-версію, щоб ви подивились, як це виглядатиме. Цікаво?';
+
+const $ = (id) => document.getElementById(id);
+let data = { leads: [], tpl: DEFAULT_TPL, city: 'Київ' };
+try { const s = JSON.parse(localStorage.getItem(KEY)); if (s) data = Object.assign(data, s); } catch (e) {}
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) {} };
+let filter = 'all';
+
+function toast(m) { const t = $('toast'); t.textContent = m; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 2200); }
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) { if (k === 'class') e.className = v; else if (k.startsWith('on')) e[k] = v; else e.setAttribute(k, v); }
+  kids.flat().forEach((k) => k != null && e.append(k));
+  return e;
+}
+const igUrl = (v) => { if (!v) return ''; if (/^https?:\/\//.test(v)) return v; return 'https://instagram.com/' + v.replace(/^@/, '').trim(); };
+
+/* Пошук у Google Maps */
+function renderNiches() {
+  $('city').value = data.city;
+  const box = $('niche-links'); box.innerHTML = '';
+  NICHES.forEach((n) => box.append(el('a', { class: 'chip', target: '_blank', rel: 'noopener',
+    href: 'https://www.google.com/maps/search/' + encodeURIComponent(n + ' ' + data.city) }, n)));
+  $('niches').innerHTML = '';
+  NICHES.forEach((n) => $('niches').append(el('option', { value: n })));
+}
+$('city').oninput = (e) => { data.city = e.target.value.trim() || 'Київ'; save(); renderNiches(); };
+
+/* Додавання */
+$('add').onsubmit = (e) => {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const lead = Object.fromEntries(['name', 'niche', 'phone', 'instagram', 'address', 'note'].map((k) => [k, (f.get(k) || '').trim()]));
+  if (data.leads.some((l) => l.name.toLowerCase() === lead.name.toLowerCase() && l.address === lead.address)) { toast('Такий клієнт вже є'); return; }
+  data.leads.unshift(Object.assign(lead, { id: Date.now(), status: 'new', added: Date.now() }));
+  save(); e.target.reset(); toast('Додано: ' + lead.name); render();
+};
+
+/* Список */
+function render() {
+  const sf = $('status-filter'); sf.innerHTML = '';
+  const cnt = (id) => data.leads.filter((l) => id === 'all' || l.status === id).length;
+  [{ id: 'all', label: 'Усі', emoji: '📋' }].concat(STATUSES).forEach((s) => {
+    sf.append(el('button', { class: 'chip' + (filter === s.id ? ' on' : ''), onclick: () => { filter = s.id; render(); } },
+      s.emoji + ' ' + s.label + ' ' + cnt(s.id)));
+  });
+  $('count').textContent = data.leads.length + ' клієнтів';
+
+  const q = $('q').value.trim().toLowerCase();
+  const items = data.leads.filter((l) => (filter === 'all' || l.status === filter) &&
+    (!q || [l.name, l.niche, l.address, l.note].join(' ').toLowerCase().includes(q)));
+  const list = $('list'); list.innerHTML = '';
+  items.forEach((l) => list.append(card(l)));
+  $('empty').classList.toggle('hidden', data.leads.length > 0);
+}
+$('q').oninput = render;
+
+function card(l) {
+  const sel = el('select', { onchange: (e) => { l.status = e.target.value; l.updated = Date.now(); save(); render(); } },
+    STATUSES.map((s) => { const o = el('option', { value: s.id }, s.emoji + ' ' + s.label); if (s.id === l.status) o.selected = true; return o; }));
+  const actions = el('div', { class: 'actions' });
+  if (l.phone) actions.append(el('a', { class: 'btn small', href: 'tel:' + l.phone.replace(/[^\d+]/g, '') }, '📞 Дзвонити'));
+  if (l.instagram) actions.append(el('a', { class: 'btn small', href: igUrl(l.instagram), target: '_blank', rel: 'noopener' }, '📸 Instagram'));
+  actions.append(
+    el('a', { class: 'btn small', target: '_blank', rel: 'noopener', href: 'https://www.google.com/search?q=' + encodeURIComponent(l.name + ' ' + data.city + ' сайт') }, '🔍 Чи є сайт?'),
+    el('button', { class: 'btn small', onclick: () => copyMsg(l) }, '✉️ Скопіювати повідомлення'),
+    el('button', { class: 'btn small ghost danger', onclick: () => { if (confirm('Видалити ' + l.name + '?')) { data.leads = data.leads.filter((x) => x !== l); save(); render(); } } }, '🗑'));
+  const note = el('textarea', { rows: '2', placeholder: 'Нотатка…', onchange: (e) => { l.note = e.target.value; save(); } });
+  note.value = l.note || '';
+  return el('div', { class: 'card lead st-' + l.status },
+    el('div', { class: 'lead-head' }, el('div', {}, el('b', {}, l.name), el('div', { class: 'hint' }, [l.niche, l.address].filter(Boolean).join(' · '))), sel),
+    l.phone ? el('div', { class: 'hint' }, '☎ ' + l.phone) : null,
+    actions, note);
+}
+
+function copyMsg(l) {
+  const text = data.tpl.replaceAll('{name}', l.name).replaceAll('{niche}', l.niche || 'ваш бізнес');
+  (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject()).then(
+    () => toast('Скопійовано — встав у Instagram чи Viber'),
+    () => prompt('Скопіюй текст:', text));
+}
+
+$('tpl').value = data.tpl;
+$('tpl').onchange = (e) => { data.tpl = e.target.value || DEFAULT_TPL; save(); toast('Шаблон збережено'); };
+
+/* CSV */
+const COLS = ['name', 'niche', 'phone', 'instagram', 'address', 'status', 'note'];
+const csvCell = (v) => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+$('export').onclick = () => {
+  const rows = [COLS.join(',')].concat(data.leads.map((l) => COLS.map((c) => csvCell(c === 'status' ? (STATUSES.find((s) => s.id === l.status) || {}).label : l[c])).join(',')));
+  const blob = new Blob(['﻿' + rows.join('\n')], { type: 'text/csv;charset=utf-8' });
+  const a = el('a', { href: URL.createObjectURL(blob), download: 'klienty.csv' }); document.body.append(a); a.click(); a.remove();
+};
+function parseCSV(text) {
+  const rows = []; let row = [], cur = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) { if (ch === '"' && text[i + 1] === '"') { cur += '"'; i++; } else if (ch === '"') q = false; else cur += ch; }
+    else if (ch === '"') q = true;
+    else if (ch === ',' || ch === ';') { row.push(cur); cur = ''; }
+    else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cur); rows.push(row); row = []; cur = ''; }
+    else cur += ch;
+  }
+  if (cur || row.length) { row.push(cur); rows.push(row); }
+  return rows.filter((r) => r.some((c) => c.trim()));
+}
+$('import').onchange = async (e) => {
+  const file = e.target.files[0]; if (!file) return;
+  const rows = parseCSV((await file.text()).replace(/^﻿/, ''));
+  const head = rows.shift().map((h) => h.trim().toLowerCase());
+  let added = 0;
+  rows.forEach((r, i) => {
+    const o = {}; head.forEach((h, j) => { o[h] = (r[j] || '').trim(); });
+    if (!o.name) return;
+    const st = STATUSES.find((s) => s.label === o.status || s.id === o.status);
+    if (data.leads.some((l) => l.name.toLowerCase() === o.name.toLowerCase() && (l.address || '') === (o.address || ''))) return;
+    data.leads.push({ id: Date.now() + i, name: o.name, niche: o.niche || '', phone: o.phone || '', instagram: o.instagram || '',
+      address: o.address || '', note: o.note || '', status: st ? st.id : 'new', added: Date.now() });
+    added++;
+  });
+  save(); render(); toast('Імпортовано: ' + added); e.target.value = '';
+};
+
+renderNiches();
+render();
+</script>
+</body>
+</html>
